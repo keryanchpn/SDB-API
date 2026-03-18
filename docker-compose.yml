@@ -8,17 +8,21 @@ services:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+<<<<<<< HEAD
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
       interval: 10s
       retries: 5
       start_period: 30s
+=======
+>>>>>>> 383638a8b0fe5320b33daf9502cf4883c453ccfe
 
   app:
     build: .
     ports:
       - "8080:8080"
     environment:
+<<<<<<< HEAD
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/mabase?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: root
@@ -29,3 +33,13 @@ services:
 
 volumes:
   mysql_data:
+=======
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/mabase
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root
+    depends_on:
+      - mysql
+
+volumes:
+  mysql_data:
+>>>>>>> 383638a8b0fe5320b33daf9502cf4883c453ccfe
