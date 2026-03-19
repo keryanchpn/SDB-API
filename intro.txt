@@ -1,0 +1,97 @@
+Page d’introduction – Travail demandé et attentes pédagogiques
+Finalité du projet
+Ce projet n’est pas un simple exercice de développement d’API.
+Il s’agit d’un projet d’ingénierie de performance backend, reproduisant une situation réelle d’entreprise :
+Une application fonctionne… mais ne tient pas la charge en production.
+ Votre rôle : comprendre pourquoi, mesurer, analyser, corriger et prouver les améliorations.
+Vous devrez donc adopter une posture d’ingénieur performance.
+
+Nature du travail attendu
+Préparation du microservice à monitorer
+Objectif de cette étape
+À partir du projet fourni DemoJava.zip, vous devez :
+Extraire et lancer l’application
+
+
+La transformer en microservice Spring Boot autonome
+
+
+L’exposer via HTTP (API REST)
+
+
+L’exécuter dans Docker
+
+
+Ajouter l’observabilité (Micrometer + Prometheus + Grafana)
+
+
+Vérifier que les métriques remontent
+
+
+La rendre prête pour les tests de charge JMeter
+
+
+
+ À la fin, vous devez pouvoir :
+appeler l’API via navigateur/Postman
+
+
+voir les métriques dans Prometheus
+
+Étape 1 — Extraction du projet
+1. Copier le ZIP dans votre workspace
+mkdir backend-perf
+cd backend-perf
+cp ~/Downloads/DemoJava.zip .
+2. Décompresser
+unzip DemoJava.zip
+cd DemoJava
+3. Vérifier la structure
+Vous devez avoir :
+pom.xml
+src/
+Étape 2 — Ouvrir et builder
+1. Importer dans votre IDE
+IntelliJ → Open → dossier DemoJava
+ OU
+
+
+VSCode → Open Folder
+
+
+2. Compiler
+mvn clean install
+3. Lancer localement
+mvn spring-boot:run
+Tester :
+http://localhost:8080
+L’application doit démarrer sans erreur.
+
+Étape 3 — Transformer en microservice Spring Boot
+
+L’application DemoJava.zip est déjà prête pour être utilisée comme un microservice
+
+
+
+Étape 4 — Dockeriser l’application
+1. Créer un Dockerfile
+FROM eclipse-temurin:17-jdk
+WORKDIR /app
+COPY target/demo.jar app.jar
+ENTRYPOINT ["java","-jar","app.jar"]
+2. Build
+mvn package
+docker build -t demo-api .
+3. Run
+docker run -p 8080:8080 demo-api
+
+Étape 5 — Ajouter la base de données
+
+Étape 6 — Activer le monitoring (Micrometer)
+
+Étape 7 — Ajouter Prometheus
+
+Étape 8 — Ajouter Grafana
+
+Étape 9 — Créer un dashboard
+
