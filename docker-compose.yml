@@ -8,21 +8,17 @@ services:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
-<<<<<<< HEAD
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
       interval: 10s
       retries: 5
       start_period: 30s
-=======
->>>>>>> 383638a8b0fe5320b33daf9502cf4883c453ccfe
 
   app:
     build: .
     ports:
       - "8080:8080"
     environment:
-<<<<<<< HEAD
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/mabase?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: root
@@ -31,15 +27,24 @@ services:
         condition: service_healthy
     restart: on-failure
 
-volumes:
-  mysql_data:
-=======
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/mabase
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: root
+  prometheus:
+    image: prom/prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+
+  grafana:
+    image: grafana/grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
     depends_on:
-      - mysql
+      - prometheus
 
 volumes:
   mysql_data:
->>>>>>> 383638a8b0fe5320b33daf9502cf4883c453ccfe
+  prometheus_data:
+  grafana_data:
