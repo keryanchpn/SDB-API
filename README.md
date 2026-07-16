@@ -21,3 +21,4 @@ L’API est disponible sur http://localhost:8081, Prometheus sur http://localhos
 - [Performance et charge](docs/PERFORMANCE.md)
 - [Suivi de couverture](docs/IMPLEMENTATION_STATUS.md)
 - [Traçabilité du cahier des charges](docs/TRACEABILITY.md)
+- [Présentation architecture et décisions](docs/PRESENTATION_ARCHITECTURE.md)
