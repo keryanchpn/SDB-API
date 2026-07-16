@@ -5,7 +5,8 @@
 | Métrique | Type | Tags | Description |
 |---|---|---|---|
 | `game_sessions_total` | Counter | — | Nombre total de parties jouées depuis le démarrage |
-| `game_score_total` | Counter | `player`, `mode` | Score cumulé par joueur et par mode de jeu |
+| `game_sessions_by_mode_total` | Counter | `mode` | Nombre de parties jouées par mode |
+| `game_score_total` | Counter | `mode` | Score cumulé par mode de jeu |
 | `game_duration_seconds` | Summary | `mode` | Durée des parties — expose `_count`, `_sum`, `_max` |
 
 **Modes de jeu** : `ranked`, `casual`, `tournament`, `deathmatch`
@@ -20,19 +21,17 @@
 |---|---|---|---|---|
 | `players_online` | Gauge | — | Nombre de joueurs connectés en temps réel | toutes les 15s |
 | `players_total` | Gauge | — | Taille du pool (50 joueurs fixes) | statique |
-| `players_registrations_total` | Counter | — | Inscriptions cumulées (+1 à +2 toutes les 30s) | toutes les 30s |
+| `players_registrations_total` | Counter | — | Inscriptions simulées cumulées (+1 à +2 toutes les 30s) | toutes les 30s |
 | `players_logins_total` | Counter | — | Connexions cumulées | toutes les 15s |
 | `players_password_resets_total` | Counter | — | Resets de mot de passe cumulés (+1 à +3 toutes les 30s) | toutes les 30s |
 
 ---
 
-## Joueurs — Individuel (`player.*`)
+## Classement et joueurs (`player.*`, `leaderboard.*`)
 
 | Métrique | Type | Tags | Description |
 |---|---|---|---|
-| `player_elo` | Gauge | `player` | ELO actuel (commence à 1000, évolue selon formule Elo standard) |
-| `player_level` | Gauge | `player` | Niveau = 1 + (parties jouées / 10) |
-| `player_winrate` | Gauge | `player` | Ratio victoires/parties jouées (0.0 à 1.0) |
+Les métriques Prometheus n’utilisent pas de nom de joueur comme label : cela éviterait une cardinalité non bornée si le nombre de joueurs augmente. Les statistiques individuelles restent disponibles via `GET /api/v1/players/{username}` ; le dashboard expose le classement par rang.
 
 **50 joueurs** nommés `ShadowWolf0`, `DarkHawk1`, etc.
 
@@ -78,8 +77,8 @@ t=30s  → resets mdp + inscriptions
 
 ```bash
 # Toutes les métriques brutes
-curl http://localhost:8080/actuator/prometheus
+curl http://localhost:8082/actuator/prometheus
 
 # Santé de l'app
-curl http://localhost:8080/actuator/health
+curl http://localhost:8082/actuator/health
 ```

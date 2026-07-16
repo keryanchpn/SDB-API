@@ -1,0 +1,2 @@
+# Les alertes sont provisionnées par Prometheus/Alertmanager dans cette version.
+# Ce fichier conserve un répertoire de provisioning Grafana valide sans dupliquer les règles.

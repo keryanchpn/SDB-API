@@ -9,6 +9,8 @@
 <h1>Créer un profil</h1>
 
 <input type="text" id="name" placeholder="Nom du profil" />
+<input type="text" id="username" placeholder="Utilisateur API" value="ali" />
+<input type="password" id="password" placeholder="Mot de passe API" />
 <button onclick="createProfil()">Créer</button>
 
 <p id="result"></p>
@@ -17,17 +19,25 @@
     function createProfil() {
 
         const name = document.getElementById("name").value;
+        const username = document.getElementById("username").value;
+        const password = document.getElementById("password").value;
 
-        fetch("/api/profils", {
+        fetch("/api/v1/profiles", {
             method: "POST",
             headers: {
-                "Content-Type": "application/json"
+                "Content-Type": "application/json",
+                "Authorization": "Basic " + btoa(username + ":" + password)
             },
             body: JSON.stringify({
                 name: name
             })
         })
-        .then(response => response.json())
+        .then(response => {
+            if (!response.ok) {
+                throw new Error("HTTP " + response.status);
+            }
+            return response.json();
+        })
         .then(data => {
             document.getElementById("result").innerText =
                 "Profil créé avec l'id : " + data.id;

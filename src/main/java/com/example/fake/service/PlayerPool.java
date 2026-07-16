@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @Service
 public class PlayerPool {
@@ -16,7 +18,7 @@ public class PlayerPool {
     private static final String[] NAMES_PREFIX  = {"Shadow", "Dark", "Neon", "Iron", "Storm", "Blaze", "Cyber", "Ghost"};
     private static final String[] NAMES_SUFFIX  = {"Wolf", "Hawk", "Rex", "Viper", "Titan", "Nova", "Blade", "Fox"};
 
-    private final List<Player> players = new ArrayList<>();
+    private final List<Player> players = new CopyOnWriteArrayList<>();
     private final Random random = new Random();
 
     public PlayerPool() {
@@ -29,7 +31,23 @@ public class PlayerPool {
     }
 
     public List<Player> getAll() {
-        return players;
+        return List.copyOf(players);
+    }
+
+    public Optional<Player> findByUsername(String username) {
+        return players.stream()
+                .filter(player -> player.getUsername().equalsIgnoreCase(username))
+                .findFirst();
+    }
+
+    public Player addPlayer(String username, String subscription) {
+        if (findByUsername(username).isPresent()) {
+            throw new IllegalArgumentException("Ce joueur existe déjà");
+        }
+        String ip = "192.168." + random.nextInt(10) + "." + (random.nextInt(253) + 1);
+        Player player = new Player(username, ip, subscription);
+        players.add(player);
+        return player;
     }
 
     // Retourne N joueurs aléatoires distincts

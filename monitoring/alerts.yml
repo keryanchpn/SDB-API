@@ -1,0 +1,34 @@
+groups:
+  - name: sdb-api
+    rules:
+      - alert: SdbApiDown
+        expr: up{job="spring-app"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SDB API indisponible"
+          description: "Prometheus ne reçoit plus les métriques de l'application."
+
+      - alert: SdbApiHighHttp5xxRate
+        expr: |
+          sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+          /
+          sum(rate(http_server_requests_seconds_count[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Taux d'erreur HTTP élevé"
+          description: "Plus de 5% des requêtes HTTP retournent une erreur 5xx."
+
+      - alert: SdbApiHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_server_requests_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latence HTTP élevée"
+          description: "Le p95 des requêtes HTTP dépasse une seconde."

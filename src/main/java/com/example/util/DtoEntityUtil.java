@@ -6,7 +6,7 @@ import com.example.entity.Profil;
 public class DtoEntityUtil {
 	
 
-    public static Profil profilDToToProfil(ProfilDto profilDto) {
+    public static Profil toEntity(ProfilDto profilDto) {
     	
     	Profil profil = new Profil();
     	

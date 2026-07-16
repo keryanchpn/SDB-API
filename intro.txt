@@ -64,7 +64,7 @@ mvn clean install
 3. Lancer localement
 mvn spring-boot:run
 Tester :
-http://localhost:8080
+http://localhost:8081
 L’application doit démarrer sans erreur.
 
 Étape 3 — Transformer en microservice Spring Boot
@@ -83,7 +83,7 @@ ENTRYPOINT ["java","-jar","app.jar"]
 mvn package
 docker build -t demo-api .
 3. Run
-docker run -p 8080:8080 demo-api
+docker run -p 8081:8080 demo-api
 
 Étape 5 — Ajouter la base de données
 
@@ -94,4 +94,3 @@ docker run -p 8080:8080 demo-api
 Étape 8 — Ajouter Grafana
 
 Étape 9 — Créer un dashboard
-

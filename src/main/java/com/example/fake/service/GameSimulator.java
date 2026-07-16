@@ -6,7 +6,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.HashMap;
 
 @Service
 public class GameSimulator {
@@ -19,6 +21,7 @@ public class GameSimulator {
 
     // Compteurs globaux
     private final Counter gamesPlayed;
+    private final Map<String, Counter> gamesByMode = new HashMap<>();
     private final Counter registrations;
     private final Counter logins;
     private final Counter passwordResets;
@@ -29,6 +32,12 @@ public class GameSimulator {
         this.random   = pool.getRandom();
 
         gamesPlayed    = Counter.builder("game.sessions.total").description("Nombre total de parties jouées").register(registry);
+        for (String mode : GAME_MODES) {
+            gamesByMode.put(mode, Counter.builder("game.sessions.by_mode")
+                    .tag("mode", mode)
+                    .description("Nombre de parties jouées par mode")
+                    .register(registry));
+        }
         registrations  = Counter.builder("players.registrations.total").description("Inscriptions cumulées").register(registry);
         logins         = Counter.builder("players.logins.total").description("Connexions cumulées").register(registry);
         passwordResets = Counter.builder("players.password_resets.total").description("Réinitialisations de mot de passe").register(registry);
@@ -115,31 +124,15 @@ public class GameSimulator {
 
         // Publication métriques de la partie
         gamesPlayed.increment();
+        gamesByMode.get(mode).increment();
 
-        registry.counter("game.score",
-                "player", p1.getUsername(), "mode", mode)
-                .increment(scoreP1);
-
-        registry.counter("game.score",
-                "player", p2.getUsername(), "mode", mode)
-                .increment(scoreP2);
+        // Les métriques restent agrégées : un identifiant joueur ne doit pas
+        // devenir un label Prometheus à cardinalité non bornée.
+        registry.counter("game.score", "mode", mode)
+                .increment(scoreP1 + scoreP2);
 
         registry.summary("game.duration.seconds", "mode", mode)
                 .record(duration);
 
-        registry.gauge("player.elo",
-                List.of(Tag.of("player", p1.getUsername())), p1, Player::getElo);
-        registry.gauge("player.elo",
-                List.of(Tag.of("player", p2.getUsername())), p2, Player::getElo);
-
-        registry.gauge("player.level",
-                List.of(Tag.of("player", p1.getUsername())), p1, Player::getLevel);
-        registry.gauge("player.level",
-                List.of(Tag.of("player", p2.getUsername())), p2, Player::getLevel);
-
-        registry.gauge("player.winrate",
-                List.of(Tag.of("player", p1.getUsername())), p1, Player::getWinRate);
-        registry.gauge("player.winrate",
-                List.of(Tag.of("player", p2.getUsername())), p2, Player::getWinRate);
     }
 }

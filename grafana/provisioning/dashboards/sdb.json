@@ -44,7 +44,7 @@
       "datasource": { "type": "prometheus", "uid": "PBFA97CFB590B2093" },
       "options": { "tooltip": { "mode": "multi" }, "legend": { "displayMode": "list", "placement": "bottom" } },
       "fieldConfig": { "defaults": { "custom": { "lineWidth": 2, "fillOpacity": 10 } }, "overrides": [] },
-      "targets": [{ "expr": "sum by(mode) (rate(game_sessions_total[1m]) * 60)", "legendFormat": "{{mode}}", "refId": "A" }]
+      "targets": [{ "expr": "sum by(mode) (rate(game_sessions_by_mode_total[1m]) * 60)", "legendFormat": "{{mode}}", "refId": "A" }]
     },
 
     {
@@ -128,7 +128,8 @@
         "displayMode": "gradient",
         "valueMode": "color",
         "showUnfilled": true,
-        "legend": { "displayMode": "hidden" }
+        "legend": { "displayMode": "hidden" },
+        "sortSeries": "desc"
       },
       "fieldConfig": {
         "defaults": {
@@ -137,7 +138,11 @@
           "min": 800, "max": 2000
         }, "overrides": []
       },
-      "targets": [{ "expr": "leaderboard_elo", "legendFormat": "Rank {{rank}}", "refId": "A" }]
+      "targets": [{ "expr": "sort_desc(leaderboard_elo)", "legendFormat": "Rank {{rank}}", "refId": "A" }],
+      "transformations": [
+        { "id": "renameByRegex", "options": { "regex": "Rank (\\d)$", "renamePattern": "Rank 0$1" } },
+        { "id": "sortBy", "options": { "fields": [{ "desc": true, "displayName": "Value" }] } }
+      ]
     },
 
     {
