@@ -60,6 +60,7 @@ Client web / curl / JMeter
             |
             +-- Persistance MySQL pour les profils
             +-- Métriques Actuator / Micrometer
+            +-- Événements métier vers Kafka (cible)
 ```
 
 La supervision est volontairement extérieure au processus métier :
@@ -78,6 +79,23 @@ Collecte autonome : Prometheus / adaptateurs
           +--> API de diagnostic pour l’exploitation
 ```
 
+La communication événementielle suit une autre chaîne que la réponse HTTP :
+
+```text
+Service métier
+      |
+      v
+Transaction MySQL + outbox transactionnelle
+      |
+      v
+Kafka : événements durables et rejouables
+      |
+      +--> consommateur classement
+      +--> consommateur audit
+      +--> consommateur analytics
+      +--> consommateur notifications
+```
+
 ### 3.2 Contraintes temps réel et différé
 
 | Type de traitement | Exemples | Choix du prototype |
@@ -86,7 +104,7 @@ Collecte autonome : Prometheus / adaptateurs
 | Lecture rapide | leaderboard, présence, statistiques | calcul en mémoire ou lecture ciblée |
 | Persistant | profils et données qui doivent survivre au redémarrage | MySQL/JPA |
 | Différé | alertes, historique de métriques, diagnostic | Prometheus, Alertmanager et Grafana hors application |
-| Futur distribué | événements, recalculs, traitements lourds | broker ou workers uniquement après mesure du besoin |
+| Futur distribué | événements métier, recalculs, traitements lourds | Kafka pour les événements ; workers pour les traitements après mesure du besoin |
 
 Cette distinction évite de traiter tous les flux comme s’ils avaient les mêmes exigences de latence, de cohérence ou de durabilité.
 
@@ -136,6 +154,8 @@ Nous avons choisi un **monolithe modulaire** : une seule application Spring Boot
                            |      |
                            |      +--> état simulé en mémoire
                            |
+                           +--> outbox -> Kafka (cible événements)
+                           |
                            +--> MySQL :3306 pour les profils
 ```
 
@@ -149,7 +169,8 @@ Le monolithe modulaire répond à plusieurs priorités :
 | Tester les flux complets | un même contexte applicatif, H2 pour les tests et MockMvc |
 | Garder des responsabilités claires | un package, un contrôleur et un service par domaine |
 | Préparer l’évolution | frontières explicites, DTO, événements internes et données possédées |
-| Limiter le coût opérationnel | pas de réseau inter-service ni de broker prématuré |
+| Découpler les événements | Kafka cible pour plusieurs consommateurs, la reprise et le rejeu |
+| Limiter le coût opérationnel | Kafka n’est ajouté que pour les flux qui justifient sa durabilité et son débit |
 | Observer sans coupler | port Actuator séparé et supervision hors application |
 
 Ce n’est donc pas un monolithe non structuré. L’isolation est logique aujourd’hui et pourra devenir physique plus tard si les mesures justifient une extraction.
@@ -213,6 +234,8 @@ Controller -> DTO + validation -> Service métier
 MatchmakingService -- MatchCreatedEvent --> BusinessEventMetrics
 GameSimulator ---------------------------> MeterRegistry
 Prometheus ------------------------------> Actuator
+Service métier -- outbox transactionnelle --> Kafka (cible)
+Kafka (cible) -----------------------------> consommateurs indépendants
 ```
 
 Les règles de dépendance sont les suivantes :
@@ -281,6 +304,7 @@ Nous séparons les données réellement persistantes des données de simulation.
 | Portefeuille | map en mémoire | crédit/débit contrôlé par le service | réinitialisée |
 | Publication | map en mémoire | création `PENDING`, transition contrôlée | perdue au redémarrage |
 | Métriques | Micrometer/Prometheus | exposition en pull et stockage temporel | dépend de la rétention |
+| Événements métier | Kafka dans la cible | topics append-only, rétention et rejeu | dépend de la rétention et de la réplication |
 
 ### 9.1 Pourquoi ne pas tout persister ?
 
@@ -357,9 +381,13 @@ Il ne faut jamais répondre « débit accepté » avant que la source de vérit�
 
 Ce flux permet de séparer création, décision de modération et exposition publique.
 
-## 11. Événements et communication interne
+## 11. Événements et communication interne avec Kafka
 
-Les événements métier servent à découpler les effets secondaires locaux.
+Les événements métier servent à découpler les effets secondaires et à permettre à plusieurs consommateurs de réagir au même changement d’état.
+
+### 11.1 Situation actuelle du prototype
+
+Dans le prototype, `ApplicationEventPublisher` est synchrone et intra-processus :
 
 ```text
 MatchmakingService
@@ -373,19 +401,86 @@ BusinessEventMetrics
         +--> gauge de file
 ```
 
-Dans le prototype, `ApplicationEventPublisher` est synchrone et intra-processus. Il n’existe pas encore de stockage d’événements, de retry distribué ou de garantie de livraison après crash.
+Cette solution est suffisante pour une seule instance. Elle ne fournit cependant ni stockage d’événements, ni reprise après crash, ni consommation par un autre processus.
 
-Pour une évolution distribuée, l’événement devrait comporter :
+### 11.2 Architecture cible Kafka
 
-- un identifiant unique ;
-- une version de schéma ;
-- un horodatage ;
-- le type de domaine et la clé de partition ;
-- une clé d’idempotence ;
-- une stratégie de reprise et de mise en quarantaine ;
-- une trace d’audit lorsque l’action est sensible.
+Kafka est ajouté comme **bus d’événements métier**, et non comme remplacement de MySQL, de la file de matchmaking ou de Prometheus.
 
-Le broker ne sera introduit que lorsqu’un consommateur indépendant, une reprise ou une distribution réelle le justifiera.
+```text
+Service métier
+      |
+      +--> écriture de l’état dans MySQL
+      +--> écriture de l’événement dans l’outbox
+                    |
+                    v
+             Publisher Kafka
+                    |
+                    v
+              Topic Kafka
+          +---------+----------+
+          v                    v
+   Consumer group A      Consumer group B
+   classement/audit      analytics/notifications
+```
+
+L’outbox transactionnelle évite le cas où MySQL confirme une modification alors que la publication Kafka échoue. L’application écrit l’état métier et l’événement dans la même transaction ; un publisher séparé publie ensuite l’événement et marque l’outbox comme traitée.
+
+### 11.3 Topics et clés de partition
+
+Les topics proposés sont des exemples de cible, à créer seulement avec des consommateurs identifiés :
+
+| Topic | Clé de partition | Consommateurs possibles | Donnée métier |
+|---|---|---|---|
+| `game.match.created` | `matchId` | classement, analytics, audit | match créé |
+| `player.banned` | `playerId` | sécurité, audit, notifications | joueur banni |
+| `wallet.transaction.created` | `walletId` | audit, analytics, relevé | crédit ou débit confirmé |
+| `community.post.moderated` | `postId` | publication, analytics, notifications | statut de modération |
+| `player.presence.changed` | `playerId` | présence, analytics | changement de présence |
+
+La clé permet de conserver l’ordre des événements d’un même agrégat dans une partition. Il ne faut pas supposer un ordre global entre toutes les partitions.
+
+### 11.4 Contrat d’un événement
+
+Chaque événement Kafka doit avoir une enveloppe stable :
+
+```json
+{
+  "eventId": "uuid",
+  "eventType": "game.match.created",
+  "schemaVersion": 1,
+  "occurredAt": "2026-07-17T12:00:00Z",
+  "aggregateId": "match-123",
+  "correlationId": "request-456",
+  "payload": {}
+}
+```
+
+Le contrat doit être versionné. Les consommateurs doivent accepter les évolutions compatibles et refuser explicitement les versions qu’ils ne savent pas traiter.
+
+### 11.5 Livraison, idempotence et erreurs
+
+La stratégie de base est **au moins une livraison** : un événement peut être relu après un timeout ou un redémarrage. Les consommateurs doivent donc être idempotents grâce à `eventId`, une table de déduplication ou une opération métier naturellement répétable.
+
+Chaque consumer group doit prévoir :
+
+- des retries avec délai progressif ;
+- un dead-letter topic pour les événements non traitables ;
+- des métriques de lag et de taux d’échec ;
+- une procédure de rejeu contrôlé ;
+- une gestion des événements hors ordre lorsque plusieurs partitions sont utilisées.
+
+Les transactions et l’Exactly Once Semantics de Spring Kafka peuvent sécuriser certains flux Kafka `read -> process -> write`, mais elles ne rendent pas automatiquement une transaction MySQL, Kafka et service externe atomique. L’outbox, l’idempotence et l’audit restent nécessaires.
+
+### 11.6 Ce que Kafka ne doit pas faire dans cette architecture
+
+- Kafka ne remplace pas MySQL comme source de vérité des profils ou des portefeuilles.
+- Kafka ne doit pas être utilisé comme une simple file de matchmaking synchrone.
+- Kafka ne remplace pas Prometheus pour les métriques techniques et les alertes.
+- Une requête HTTP ne doit pas attendre inutilement un consommateur Kafka non critique.
+- Un événement `wallet.transaction.created` ne doit être publié qu’après confirmation de la transaction métier.
+
+Kafka est donc utilisé pour propager les faits métier, pas pour masquer l’absence de modèle transactionnel.
 
 ## 12. Sécurité backend
 
@@ -505,7 +600,11 @@ Les métriques principales du prototype sont :
 - latence HTTP et percentiles ;
 - taux d’erreurs 4xx/5xx ;
 - mémoire et CPU de la JVM ;
-- état du pool de connexions MySQL.
+- état du pool de connexions MySQL ;
+- disponibilité du broker Kafka ;
+- lag des consumer groups ;
+- débit des producteurs et consommateurs ;
+- erreurs de publication, retries et dead-letter topics.
 
 Les noms de joueurs, publications et contenus libres ne doivent jamais être utilisés comme labels Prometheus : cela provoquerait une cardinalité excessive.
 
@@ -545,8 +644,10 @@ La collecte doit rester en lecture seule. Prometheus ne pousse aucune donnée ve
 | Actuator indisponible | les routes métier restent indépendantes si le port est séparé | alerte de cible indisponible |
 | application surveillée lente | pas de file d’attente infinie côté application | timeout, backoff et circuit breaker |
 | surcharge du collecteur | aucune surcharge volontaire des cibles | limitation, sharding ou réplication |
+| Kafka indisponible | les requêtes critiques restent découplées si l’événement est asynchrone | retry, outbox persistante et alerte de lag |
+| consumer Kafka bloqué | l’application productrice continue selon sa politique de saturation | pause, retry, dead-letter topic et reprise contrôlée |
 
-En développement, Docker Compose fournit déjà `restart: unless-stopped` et les healthchecks de base. En production, il faudra ajouter réplication, rétention adaptée, sauvegarde, authentification réseau, chiffrement et un vrai récepteur d’alertes.
+En développement, Docker Compose fournit déjà `restart: unless-stopped` et les healthchecks de base. En production, il faudra ajouter réplication Kafka, rétention adaptée, sauvegarde, authentification réseau, chiffrement, surveillance du consumer lag et un vrai récepteur d’alertes.
 
 ### 13.8 Pourquoi une infrastructure standard plutôt qu’un microservice Java ?
 
@@ -576,7 +677,7 @@ Les règles doivent rester non contournables même si le client est compromis.
 - verrouillage ou contrôle optimiste en cas d’écriture concurrente ;
 - idempotence des opérations de débit et de création de match ;
 - contraintes et migrations de schéma ;
-- outbox ou transactionnel équivalent pour publier un événement après une écriture ;
+- outbox transactionnelle pour publier un événement Kafka après une écriture ;
 - audit des changements d’état sensibles ;
 - prévention des doubles soumissions et des replays.
 
@@ -589,7 +690,9 @@ Les règles doivent rester non contournables même si le client est compromis.
 - calcul du classement sur le pool de joueurs ;
 - accès MySQL et saturation du pool Hikari ;
 - cardinalité et volume des métriques ;
-- coût des écritures et opérations financières si elles deviennent persistantes.
+- coût des écritures et opérations financières si elles deviennent persistantes ;
+- débit Kafka, taille des topics et retard des consumer groups ;
+- coût des retries et des événements bloqués en dead-letter topic.
 
 ### 15.2 Scénarios de charge
 
@@ -619,7 +722,8 @@ Les mesures importantes sont :
 - répartir le trafic HTTP derrière un reverse proxy ;
 - limiter et partitionner les calculs de classement ;
 - persister l’économie avec un modèle transactionnel ;
-- distribuer les événements avec un broker seulement lorsque cela est justifié ;
+- distribuer les événements métier avec Kafka lorsque plusieurs consommateurs, le rejeu ou la montée en charge le justifient ;
+- partitionner les topics par agrégat et surveiller le consumer lag ;
 - extraire un domaine si son débit, son cycle de déploiement ou sa résilience l’exige.
 
 Nous n’extrayons pas les microservices uniquement parce que cela semble moderne : nous le faisons lorsque les mesures montrent un besoin indépendant.
@@ -636,6 +740,9 @@ Le plan de tests doit couvrir plus que le démarrage de l’application.
 | Sécurité | vérifier rôles et propriété | USER contre ADMIN, ressource d’un autre joueur |
 | Intégration | vérifier le flux complet | Spring + H2 + MockMvc |
 | Événement | vérifier les effets secondaires | `MatchCreatedEvent` et métriques |
+| Kafka | vérifier sérialisation, publication et consommation | topic `game.match.created` et consumer group de test |
+| Outbox | vérifier la cohérence MySQL/Kafka | événement publié après commit, rejeu sans doublon |
+| Consommateur | vérifier la reprise et l’idempotence | retry, dead-letter topic, redémarrage et offsets |
 | Non-régression | protéger les contrats existants | alias legacy et endpoints `/api/v1` |
 | Charge | mesurer la saturation | JMeter, p95/p99, Hikari, JVM |
 | Résilience | vérifier le comportement lors d’une panne | MySQL, monitoring, cible lente ou indisponible |
@@ -671,6 +778,8 @@ Pour la production, il faut définir :
 - la reprise des événements non traités ;
 - la gestion des opérations partiellement effectuées.
 
+Pour Kafka, l’exploitation doit également définir la rétention par topic, le nombre de partitions, la réplication, les règles de compatibilité de schéma, les droits producteurs/consommateurs et la procédure de rejeu. Un seul broker local sert au développement ; il ne constitue pas une haute disponibilité.
+
 Le prototype ne fournit pas encore une reprise métier persistante pour les files, les matchs, les portefeuilles ou les publications. Cette limite est une décision annoncée, pas un comportement caché.
 
 ## 18. Décisions importantes résumées
@@ -684,7 +793,10 @@ Le prototype ne fournit pas encore une reprise métier persistante pour les file
 | Erreurs `ApiError` | traitement uniforme par les clients et l’exploitation |
 | MySQL pour les profils | première donnée réellement persistante |
 | Données simulées en mémoire | démonstration rapide des flux, avec limite explicitement annoncée |
-| Événements internes | effets secondaires découplés sans broker prématuré |
+| Événements internes | solution actuelle simple pour les effets secondaires locaux |
+| Kafka ciblé | événements durables, plusieurs consommateurs et possibilité de rejeu |
+| Outbox transactionnelle | éviter la divergence entre MySQL et Kafka |
+| Kafka hors matchmaking synchrone | conserver une réponse rapide et un état de file maîtrisé |
 | Actuator sur port séparé | isolation entre API métier et diagnostic |
 | Prometheus en pull | supervision indépendante et non intrusive |
 | Cibles Prometheus par fichiers | ajout d’autres applications sans modifier leur code |
@@ -700,12 +812,13 @@ L’évolution prévue est progressive :
 2. persister les matchs et les portefeuilles critiques ;
 3. introduire des transactions idempotentes et un audit financier ;
 4. partager les files avec Redis si plusieurs instances sont nécessaires ;
-5. ajouter un broker si les événements doivent être distribués ou rejoués ;
-6. renforcer le monitoring avec réplication, rétention et authentification réseau ;
-7. remplacer Basic Auth par OIDC/JWT et activer TLS ;
-8. extraire le matchmaking, l’économie ou la communauté uniquement si les mesures le justifient ;
-9. mettre en place sauvegardes, reprise après incident et haute disponibilité ;
-10. réévaluer les frontières après chaque extraction au lieu de distribuer tout le système d’un coup.
+5. introduire Kafka pour `match.created`, puis ajouter d’autres topics seulement avec des consommateurs identifiés ;
+6. mettre en place l’outbox, l’idempotence, les retries et les dead-letter topics ;
+7. renforcer le monitoring avec réplication, rétention, consumer lag et authentification réseau ;
+8. remplacer Basic Auth par OIDC/JWT et activer TLS ;
+9. extraire le matchmaking, l’économie ou la communauté uniquement si les mesures le justifient ;
+10. mettre en place sauvegardes, reprise après incident et haute disponibilité ;
+11. réévaluer les frontières après chaque extraction au lieu de distribuer tout le système d’un coup.
 
 ## 20. Livrables et limites
 
@@ -716,6 +829,8 @@ Les livrables attendus sont :
 - un découpage des domaines et responsabilités ;
 - une description des contrats API ;
 - un diagramme de flux et un diagramme de séquence pour les cas critiques ;
+- un diagramme de publication et de consommation Kafka ;
+- la liste des topics, clés de partition, consumer groups et règles de rétention ;
 - un diagramme de composants du monitoring autonome ;
 - la justification des choix techniques et des alternatives écartées ;
 - les règles de sécurité, cohérence et propriété ;
@@ -727,6 +842,7 @@ Les livrables attendus sont :
 ### Limites assumées
 
 - l’architecture actuelle n’est pas encore distribuée ;
+- Kafka est décrit comme une cible d’intégration et n’est pas encore exécuté dans le prototype actuel ;
 - le matchmaking, l’économie, la communauté et l’administration restent en mémoire ;
 - le monitoring est autonome grâce à des composants standards, mais n’a pas encore de haute disponibilité complète ;
 - Alertmanager utilise un récepteur neutre en développement ;
@@ -742,7 +858,7 @@ Les livrables attendus sont :
 >
 > La supervision est indépendante de l’application métier. Prometheus collecte les métriques en pull, Grafana les rend lisibles et Alertmanager déclenche les alertes. Cette brique peut surveiller plusieurs applications sans bloquer celle qu’elle observe.
 >
-> Le prototype ne cache pas ses limites : les files, les matchs, l’économie et les publications ne sont pas encore persistants. Si les mesures montrent une croissance réelle, nous pourrons introduire Redis, un broker, une persistance transactionnelle, une authentification OIDC/JWT et extraire certains domaines.
+> Le prototype ne cache pas ses limites : les files, les matchs, l’économie et les publications ne sont pas encore persistants, et Kafka est encore une cible d’intégration. Si les mesures montrent une croissance réelle, nous pourrons partager les files avec Redis, publier les événements métier dans Kafka avec une outbox, renforcer la persistance transactionnelle, remplacer Basic Auth par OIDC/JWT et extraire certains domaines.
 >
 > La solution permet donc de livrer rapidement un backend cohérent tout en conservant une trajectoire claire vers une architecture distribuée, résiliente et exploitable.
 
@@ -751,6 +867,14 @@ Les livrables attendus sont :
 ### Pourquoi ne pas avoir choisi directement les microservices ?
 
 Parce qu’ils ajoutent immédiatement de la complexité réseau, opérationnelle et transactionnelle. Nous voulons d’abord mesurer les besoins et stabiliser les contrats avant de distribuer les composants.
+
+### Pourquoi ajouter Kafka si l’application reste un monolithe ?
+
+Kafka permet de découpler les événements métier sans imposer immédiatement un service par domaine. Le monolithe peut publier `game.match.created`, tandis que le classement, l’audit ou l’analytics le consomment indépendamment. Kafka sera introduit progressivement, avec une outbox et des consommateurs idempotents, uniquement si le rejeu, le débit ou le nombre de consommateurs le justifie.
+
+### Kafka remplace-t-il la base de données ou le matchmaking ?
+
+Non. MySQL reste la source de vérité des données persistantes. Le matchmaking doit conserver un état de file maîtrisé et une réponse synchrone ; Kafka reçoit les événements produits par ce traitement. Prometheus reste dédié aux métriques techniques et aux alertes.
 
 ### Que se passe-t-il si le nombre de joueurs augmente ?
 
@@ -775,6 +899,10 @@ Oui au niveau de l’architecture : les cibles sont configurables par fichiers e
 ### Que se passe-t-il si Prometheus tombe ?
 
 L’API continue à fonctionner. La collecte est interrompue temporairement et une alerte de disponibilité doit être déclenchée depuis une supervision externe ou un mécanisme redondant. En production, il faut ajouter réplication, rétention et sauvegarde.
+
+### Que se passe-t-il si Kafka tombe ?
+
+Les événements sont conservés dans l’outbox et peuvent être republiés lorsque Kafka revient. Les opérations synchrones critiques ne doivent pas attendre un consommateur non critique. Le système doit surveiller le lag, appliquer des retries et isoler les événements impossibles dans un dead-letter topic.
 
 ### Quelle est la principale limite actuelle ?
 
